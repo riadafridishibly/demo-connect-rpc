@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -19,6 +20,7 @@ type GreetResp = connect.Response[greetv1.GreetResponse]
 
 func (s *GreetServer) Greet(ctx context.Context, req *GreetReq) (*GreetResp, error) {
 	log.Println("Request headers: ", req.Header())
+	log.Println("Context Value:", ctx.Value(userContext))
 	res := connect.NewResponse(&greetv1.GreetResponse{
 		Greeting: fmt.Sprintf("Hello, %s!", req.Msg.Name),
 	})
@@ -29,7 +31,11 @@ func (s *GreetServer) Greet(ctx context.Context, req *GreetReq) (*GreetResp, err
 func main() {
 	greeter := &GreetServer{}
 	mux := http.NewServeMux()
-	path, handler := greetv1connect.NewGreetServiceHandler(greeter)
+	path, handler := greetv1connect.NewGreetServiceHandler(
+		greeter,
+		connect.WithInterceptors(NewAuthInterceptor()),
+	)
+
 	mux.Handle(path, handler)
 	p := new(http.Protocols)
 	p.SetHTTP1(true)
@@ -38,4 +44,28 @@ func main() {
 	s := http.Server{Addr: "localhost:8080", Handler: mux, Protocols: p}
 	log.Println("Serving... http://localhost:8080")
 	log.Fatalf("Error starting server: %v", s.ListenAndServe())
+}
+
+type contextKey string
+
+var userContext contextKey = "user"
+
+func NewAuthInterceptor() connect.UnaryInterceptorFunc {
+	interceptor := func(next connect.UnaryFunc) connect.UnaryFunc {
+		return connect.UnaryFunc(func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			if !req.Spec().IsClient {
+				auth := req.Header().Get("Authorization")
+				if auth == "" {
+					return nil, connect.NewError(
+						connect.CodeUnauthenticated,
+						errors.New("no token provided"),
+					)
+				}
+			}
+
+			wrap := context.WithValue(ctx, userContext, "SomeUser")
+			return next(wrap, req)
+		})
+	}
+	return connect.UnaryInterceptorFunc(interceptor)
 }
